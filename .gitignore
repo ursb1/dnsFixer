@@ -1,0 +1,8 @@
+.tools/
+**/bin/
+**/obj/
+**/Data/
+dist/
+.vs/
+*.user
+.ci/
