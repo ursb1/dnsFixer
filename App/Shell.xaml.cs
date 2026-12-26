@@ -80,6 +80,10 @@ public partial class Shell : Window
                 var window = new Shell(true);
                 window.Show();
                 window.UpdateLayout();
+                window.Domains.SelectedItems.Add(window.Domains.Items[1]);
+                window.RefreshList();
+                if (window.Selected is not [{ Name: "selected.test" }] || window.Bulk.Visibility != Visibility.Visible)
+                    throw new InvalidOperationException("批量操作未保留勾选的域名");
                 for (int n = 0; n < 6; n++)
                 {
                     window.Go(n);
@@ -170,6 +174,7 @@ public partial class Shell : Window
             file = disk.PathOf("Temp/mock.hosts");
             File.WriteAllText(file, "# test");
             vm.Profile.Sites.Add(new Site("example.test", ["192.0.2.1"]));
+            vm.Profile.Sites.Add(new Site("selected.test", ["192.0.2.2"]));
         }
 
         store = new(disk, file, writer);

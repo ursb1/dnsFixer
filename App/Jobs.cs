@@ -63,11 +63,14 @@ public partial class Shell
         }
     }
 
-    async Task Write(Dictionary<string, string?> changes, CancellationToken ct, Fix.Image? restore = null, string? hash = null)
+    async Task<HashSet<string>> Write(Dictionary<string, string?> changes, CancellationToken ct, Fix.Image? restore = null, string? hash = null)
     {
-        if (restore == null && !changes.Any(x => x.Value == null ? store.Owned.ContainsKey(x.Key) : store.Owned.GetValueOrDefault(x.Key)?.IP != x.Value || vm.Active(x.Key) != x.Value))
-            return;
         ct.ThrowIfCancellationRequested();
+        if (restore == null && changes.Count == 0)
+            return [];
+        var pending = store.PendingTargets(changes);
+        if (restore == null && pending.Count == 0)
+            return [];
         if (watching && !writer.Connected)
             throw new IOException("授权连接中断，托管已停止");
         if (!watching)
@@ -81,8 +84,12 @@ public partial class Shell
         Say("正在验证并写入 Hosts…");
         try
         {
-            if (await store.Update(changes, watching ? until.Ticks : long.MaxValue, restore, hash))
+            bool written = await store.Update(changes, watching ? until.Ticks : long.MaxValue, restore, hash);
+            if (restore == null && store.PendingTargets(changes) is { Count: > 0 } missing)
+                throw new IOException("Hosts 核对失败：" + string.Join("、", missing.Keys));
+            if (written)
                 Log(restore == null ? "已写入并验证 Hosts" : "已恢复上次快照");
+            return written ? pending.Keys.ToHashSet() : [];
         }
         finally
         {
@@ -113,7 +120,7 @@ public partial class Shell
             }).ToArray();
             var results = await Task.WhenAll(tasks);
             ct.ThrowIfCancellationRequested();
-            var changes = new Dictionary<string, string?>();
+            Dictionary<string, string?> changes = apply ? Outcome.Targets(sites, results) : [];
             int failed = 0;
             for (int i = 0; i < sites.Count; i++)
             {
@@ -133,18 +140,28 @@ public partial class Shell
 
                 if (only == null)
                     vm.Faults.Remove(name);
-                if (apply && !result.Healthy)
-                    changes[name] = result.Winner;
                 Log($"{action} · {text}", name, "检测");
             }
 
             disk.Save("state.json", vm.Scores);
-            var before = changes.ToDictionary(x => x.Key, x => vm.Active(x.Key));
             if (changes.Count > 0)
                 RefreshList();
-            await Write(changes, ct);
+            var before = changes.ToDictionary(x => x.Key, x => vm.Active(x.Key));
+            HashSet<string> updated;
+            try
+            {
+                updated = await Write(changes, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                throw new IOException($"Hosts 应用未确认（{string.Join("、", changes.Keys)}）：{ex.Message}", ex);
+            }
             foreach (var(name, ip)in changes)
-                if (before[name] != ip)
+                if (!updated.Contains(name))
+                    Log($"已核对 Hosts，{ip} 已是最优，无需改写", name);
+                else if (before[name] == ip)
+                    Log($"已接管并核对 Hosts · {ip}", name);
+                else
                 {
                     if (patrol && watching)
                         switches++;
@@ -171,6 +188,12 @@ public partial class Shell
             }
 
             string summary = $"{action}完成 · {sites.Count} 个域名，{failed} 个异常 · {done} 次检测";
+            if (apply && !patrol)
+            {
+                summary = sites.Count == 1 && changes.Count == 1
+                    ? $"{sites[0].Name} · {changes[sites[0].Name]} · " + (updated.Count == 0 ? "已是最优，Hosts 无需改写" : "已写入并核对 Hosts")
+                    : $"优选 {sites.Count} 项 · Hosts 已更新 {updated.Count}，已是最优 {changes.Count - updated.Count}，无可用候选 {failed}";
+            }
             Log(summary);
             Say(summary);
         });

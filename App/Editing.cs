@@ -336,7 +336,7 @@ public partial class Shell
         Add(settings, proto);
         var port = Field(settings, "端口", site.Port);
         var path = Field(settings, "请求路径", site.Path);
-        var codes = Field(settings, "状态码（如 200-399,403）", site.Codes);
+        Add(settings, LabelOf("HTTPS：收到响应即算连通（含 4xx，5xx 除外）", "Muted"));
         Add(settings, LineOf(Btn("保存配置", () =>
         {
             var changed = site with
@@ -345,8 +345,7 @@ public partial class Shell
                 Note = note.Text.Trim(),
                 Tcp = proto.SelectedIndex == 1,
                 Port = Parse.Number(port.Text, 1, 65535),
-                Path = path.Text.Trim(),
-                Codes = codes.Text.Trim()
+                Path = path.Text.Trim()
             };
             changed.Validate();
             if (changed.Name == site.Name)

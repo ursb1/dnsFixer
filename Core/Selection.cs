@@ -76,28 +76,12 @@ public record Settings(int Parallel = 8, int Rounds = 3, int Required = 2, int T
     }
 }
 
-public record Site(string Name, List<string> Ips, string Note = "", bool Enabled = true, bool Watch = true, bool Tcp = false, int Port = 443, string Path = "/", string Codes = "200-399")
+public record Site(string Name, List<string> Ips, string Note = "", bool Enabled = true, bool Watch = true, bool Tcp = false, int Port = 443, string Path = "/")
 {
-    public bool Accept(int code)
-    {
-        bool ok = false;
-        foreach (var part in Codes.Split(','))
-        {
-            var pair = part.Split('-');
-            int lo = Parse.Number(pair[0], 100, 599), hi = Parse.Number(pair[^1], lo, 599);
-            if (pair.Length > 2)
-                throw new FormatException("状态码示例：200-399,403");
-            ok |= code >= lo && code <= hi;
-        }
-
-        return ok;
-    }
-
     public void Validate()
     {
         if (Parse.Host(Name) != Name || Ips.Distinct().Count() != Ips.Count || Ips.Any(ip => Parse.IP(ip) != ip) || Port is < 1 or > 65535 || !Path.StartsWith('/') || Path.Contains('#') || Path.Contains('\\') || Path.Any(char.IsControl))
             throw new FormatException("域名、IP、端口或请求路径无效");
-        Accept(200);
     }
 }
 
@@ -115,6 +99,9 @@ public interface IProbeService
 
 public sealed class DirectProbe : IProbeService
 {
+    // HTTP authorization and resource errors still prove end-to-end connectivity.
+    public static bool Accept(int code) => code is < 500 or >= 600;
+
     public async Task<Sample> Once(Site site, string ip, int seconds, CancellationToken token)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -145,7 +132,7 @@ public sealed class DirectProbe : IProbeService
                 };
                 using var client = new HttpClient(handler);
                 using var response = await client.GetAsync(new Uri($"https://{site.Name}:{site.Port}{site.Path}"), HttpCompletionOption.ResponseHeadersRead, limit.Token).ConfigureAwait(false);
-                if (!site.Accept((int)response.StatusCode))
+                if (!Accept((int)response.StatusCode))
                     return new(null, $"HTTP {(int)response.StatusCode}");
             }
 
@@ -163,7 +150,19 @@ public sealed class DirectProbe : IProbeService
     }
 }
 
-public record Outcome(List<Score> Scores, string? Winner, bool Healthy = false);
+public record Outcome(List<Score> Scores, string? Winner, bool Healthy = false)
+{
+    public static Dictionary<string, string?> Targets(IReadOnlyList<Site> sites, IReadOnlyList<Outcome> results)
+    {
+        if (sites.Count != results.Count)
+            throw new ArgumentException("检测结果数量与所选域名不符");
+        Dictionary<string, string?> targets = [];
+        for (int i = 0; i < sites.Count; i++)
+            if (results[i] is { Healthy: false, Winner: { } ip })
+                targets.Add(sites[i].Name, ip);
+        return targets;
+    }
+}
 public interface ISelectionService
 {
     Task<Outcome> Run(Site site, string? current, bool patrol, CancellationToken token);

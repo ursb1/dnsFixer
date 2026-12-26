@@ -14,7 +14,14 @@ var batch = Parse.Batch(" 192.0.2.1,192.0.2.1\r\n2001:0db8::1\t42\n::1 010.0.0.1
 Check(batch.Items.SequenceEqual(["192.0.2.1", "2001:db8::1", "::1"]) && batch.Report.Contains("无效 2"), "IP normalization and invalid lines");
 Check(Parse.Host("https://EXAMPLE.org/path") == "example.org" && Parse.Host("例子.测试").StartsWith("xn--"), "URL and IDN");
 var site = new Site("a.example", ["192.0.2.1", "192.0.2.2", "192.0.2.3"]);
-Check(site.Accept(302) && !site.Accept(403) && (site with { Codes = "200-399,403" }).Accept(403), "response ranges");
+Check(Enumerable.Range(100, 400).All(DirectProbe.Accept) &&
+      !Enumerable.Range(500, 100).Any(DirectProbe.Accept) && DirectProbe.Accept(600),
+      "only 5xx responses fail connectivity");
+var legacy = System.Text.Json.JsonSerializer.Deserialize<Site>(
+    """{"Name":"a.example","Ips":["192.0.2.1"],"Codes":"200-399"}""")!;
+legacy.Validate();
+Check(legacy.Name == site.Name && !System.Text.Json.JsonSerializer.Serialize(legacy).Contains("Codes"),
+      "legacy status filter is ignored");
 var fake = new Fake();
 var opt = new Settings(Parallel: 3, Retry: 1);
 using (var engine = new Selection(opt, fake))
@@ -164,6 +171,29 @@ try
 catch (StaleFile)
 {
     Check(!File.Exists(disk.PathOf("transaction.json")) && Hosts.Text(store.Current).Contains("# concurrent"), "external change does not block future refresh");
+}
+
+writer.Compete = false;
+using (var engine = new Selection(opt, new Fake()))
+{
+    Site[] picked = [site, new("b.example", ["192.0.2.3"]), new("empty.example", [])];
+    var results = await Task.WhenAll(picked.Select(s => engine.Run(s, null, false, default)));
+    var targets = Outcome.Targets(picked, results);
+    int writes = writer.Count;
+    File.AppendAllText(path, "192.0.2.3 b.example\r\n");
+    Check(targets.Count == 2 && store.PendingTargets(targets).Count == 2,
+        "take over matching but unmanaged IP; skip empty pool");
+    await store.Update(targets);
+    var actual = Hosts.Read(store.Current);
+    Check(writer.Count == writes + 1 && actual["a.example"] is ["192.0.2.2"] &&
+        actual["b.example"] is ["192.0.2.3"] && actual["other.example"] is ["192.0.2.20"],
+        "apply only selected winners in one write");
+    Check(store.PendingTargets(targets).Count == 0 && !await store.Update(targets) &&
+        writer.Count == writes + 1, "already optimal batch skips authorization and write");
+    File.AppendAllText(path, "192.0.2.9 b.example\r\n");
+    Check(store.PendingTargets(targets).Keys.Single() == "b.example" &&
+        await store.Update(targets) && store.PendingTargets(targets).Count == 0,
+        "recheck actual Hosts and repair duplicate mapping");
 }
 
 var profile = new Profile(opt, [site]);

@@ -102,6 +102,21 @@ public sealed class MappingStore(Disk disk, string path, IPrivilegedWriter write
         File.Delete(disk.PathOf(Pending));
     }
 
+    Dictionary<string, string?> PendingTargets(Dictionary<string, string?> targets, byte[] bytes)
+    {
+        var actual = Hosts.Read(bytes);
+        return targets.Where(x => x.Value == null
+            ? Owned.ContainsKey(x.Key)
+            : Owned.GetValueOrDefault(x.Key)?.IP != x.Value ||
+              actual.GetValueOrDefault(x.Key) is not [var ip] || ip != x.Value).ToDictionary();
+    }
+
+    public Dictionary<string, string?> PendingTargets(Dictionary<string, string?> targets)
+    {
+        Refresh();
+        return PendingTargets(targets, Current);
+    }
+
     public async Task<bool> Update(Dictionary<string, string?> targets, long deadline = long.MaxValue, Image? restore = null, string? previewHash = null)
     {
         Refresh();
@@ -109,8 +124,7 @@ public sealed class MappingStore(Disk disk, string path, IPrivilegedWriter write
         var expected = Hosts.Hash(bytes);
         if (previewHash != null && expected != previewHash)
             throw new IOException("Hosts 已改变，请重新预览");
-        var actual = Hosts.Read(bytes);
-        var changes = targets.Where(x => x.Value == null ? Owned.ContainsKey(x.Key) : !(Owned.GetValueOrDefault(x.Key)?.IP == x.Value && actual.GetValueOrDefault(x.Key)is [var ip] && ip == x.Value)).ToDictionary();
+        var changes = PendingTargets(targets, bytes);
         if (changes.Count == 0 && restore == null)
             return false;
         var patch = new Patch(changes, restore?.Managed ?? Owned, restore?.Bytes);
